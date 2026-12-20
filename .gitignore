@@ -1,0 +1,89 @@
+# =============================================================================
+# PeopleFlow AI — Git Exclusions
+# =============================================================================
+
+# --- Security: Credentials & Environment Secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*credentials*.json
+*secret*
+.streamlit/secrets.toml
+
+# --- Security & Compliance: Reference / Assessment / Processed Videos ---
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+*.m4v
+*.flv
+*.wmv
+*.mpeg
+*.mpg
+data/uploads/*
+!data/uploads/.gitkeep
+data/outputs/*
+!data/outputs/.gitkeep
+
+# --- Model Weights & Ultralytics Run Artifacts ---
+*.pt
+*.pth
+*.onnx
+*.engine
+*.tflite
+*.torchscript
+*.mlpackage/
+models/*
+!models/.gitkeep
+runs/
+weights/
+
+# --- Python Bytecode & Packaging ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# --- Virtual Environments ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Testing, Linting & Type Checking Caches ---
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+nosetests.xml
+
+# --- OS & Editor Metadata ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

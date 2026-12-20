@@ -1,0 +1,11 @@
+# Core runtime dependencies (Approved Technology Stack)
+numpy>=2.0.0,<3.0.0
+ultralytics>=8.3.0,<9.0.0
+# Required linear assignment solver for Ultralytics' built-in ByteTrack tracker
+lap>=0.5.12
+opencv-python>=4.10.0,<5.0.0
+streamlit>=1.40.0,<2.0.0
+
+# Quality assurance & linting (Development)
+pytest>=8.3.0,<9.0.0
+ruff>=0.8.0,<1.0.0
