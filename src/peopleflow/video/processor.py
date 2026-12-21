@@ -1,20 +1,29 @@
-"""Sequential OpenCV video processing pipeline supporting detection and ByteTrack tracking."""
+"""Sequential OpenCV video pipeline supporting detection, tracking, and bidirectional counting."""
 
 from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 
+from peopleflow.counting.counter import (
+    BidirectionalCounter,
+    CountingConfig,
+    CrossingEvent,
+)
 from peopleflow.detection.detector import PersonDetector
 from peopleflow.tracking.tracker import PersonTracker
 from peopleflow.video.annotator import FrameAnnotator
 
 DEFAULT_FALLBACK_FPS: float = 30.0
 DEFAULT_FOURCC: str = "mp4v"
+
+# Callback signature: (frames_processed, total_frames, current_in_count, current_out_count)
+ProgressCallback = Callable[[int, int, int, int], None]
 
 
 class VideoProcessingError(RuntimeError):
@@ -42,7 +51,7 @@ class VideoMetadata:
 
 @dataclass(frozen=True, slots=True)
 class ProcessingSummary:
-    """Structured detection and tracking statistics produced after processing a video.
+    """Structured detection, tracking, and bidirectional counting summary for a processed video.
 
     Important Notes:
         1. `total_person_observations` and `total_tracked_observations` sum per-frame
@@ -50,10 +59,10 @@ class ProcessingSummary:
         2. `unique_track_ids_observed` counts distinct confirmed tracker IDs emitted
            during the video, whereas `total_tracks_created` counts all tracks allocated
            by ByteTrack (including short-lived tentative tracks that were never confirmed).
-        3. `unique_track_ids_observed` is NOT guaranteed to equal the true number of
-           unique humans in the scene: prolonged occlusions exceeding `track_buffer`,
-           people exiting and re-entering the frame, or association breaks can cause
-           ByteTrack to assign a new track ID to the same real-world person.
+        3. `unique_track_ids_observed`, `in_count`, and `out_count` rely on ByteTrack
+           trajectory continuity (motion + IoU without appearance ReID): prolonged
+           occlusions or dense-crowd ID switches right across the counting boundary can
+           affect real-world counting accuracy.
     """
 
     video_metadata: VideoMetadata
@@ -71,6 +80,12 @@ class ProcessingSummary:
     unique_track_ids_observed: int = 0
     observed_track_ids: tuple[int, ...] = ()
     total_tracks_created: int = 0
+    counting_enabled: bool = False
+    in_count: int = 0
+    out_count: int = 0
+    total_crossings: int = 0
+    crossing_events: tuple[CrossingEvent, ...] = ()
+    counting_config: CountingConfig | None = None
 
 
 def read_video_metadata(video_path: Path | str) -> VideoMetadata:
@@ -130,7 +145,7 @@ def _extract_metadata(capture: cv2.VideoCapture, video_path: Path) -> VideoMetad
 
 
 class VideoProcessor:
-    """Coordinates sequential video reading, person detection, optional tracking, and annotation."""
+    """Coordinates sequential video reading, detection, optional tracking, and counting."""
 
     def __init__(
         self,
@@ -138,6 +153,7 @@ class VideoProcessor:
         annotator: FrameAnnotator | None = None,
         fourcc: str = DEFAULT_FOURCC,
         tracker: PersonTracker | None = None,
+        counter: BidirectionalCounter | None = None,
     ) -> None:
         """Initialize the video processor.
 
@@ -145,42 +161,46 @@ class VideoProcessor:
             detector: Configured `PersonDetector` instance (stateless per-frame YOLO inference).
             annotator: Optional `FrameAnnotator` instance (uses default styling if omitted).
             fourcc: Four-character video codec code for MP4 output (default: `"mp4v"`).
-            tracker: Optional `PersonTracker` instance. When provided, enables ByteTrack
-                person tracking and resets tracker state automatically at the start of
-                every `process_video` job so state never leaks between videos. When None,
-                preserves Phase 1 detection-only behavior.
+            tracker: Optional `PersonTracker` instance. Required whenever `counter` is supplied.
+            counter: Optional `BidirectionalCounter` instance. When provided alongside
+                `tracker`, updates directional crossing counts per frame, resets state
+                before every video job, and renders the counting line and IN/OUT HUD.
+
+        Raises:
+            ValueError: If `fourcc` is invalid or `counter` is provided without `tracker`.
         """
         if len(fourcc) != 4:
             raise ValueError(f"fourcc must be a 4-character codec string, got '{fourcc}'.")
+        if counter is not None and tracker is None:
+            raise ValueError(
+                "Bidirectional counting requires a PersonTracker "
+                "(`tracker` cannot be None when `counter` is provided)."
+            )
         self.detector: PersonDetector = detector
         self.annotator: FrameAnnotator = annotator or FrameAnnotator()
         self.fourcc: str = fourcc
         self.tracker: PersonTracker | None = tracker
+        self.counter: BidirectionalCounter | None = counter
 
     def process_video(
         self,
         input_path: Path | str,
         output_path: Path | str | None = None,
+        *,
+        progress_callback: ProgressCallback | None = None,
     ) -> ProcessingSummary:
         """Process an input video frame-by-frame, optionally writing annotated video output.
 
         Frames are streamed one at a time so memory usage stays constant regardless of video
-        duration. Original frame dimensions `(width, height)` and FPS are preserved. When
-        `self.tracker` is configured, its state is explicitly reset before frame 0 so every
-        video starts with an isolated, fresh tracker.
+        duration. Original frame dimensions `(width, height)` and FPS are preserved. Both
+        `self.tracker` and `self.counter` (when configured) are explicitly reset before frame 0
+        so no IDs, track states, or crossing counts leak between videos.
 
         Args:
             input_path: Path to the source MP4/video file.
             output_path: Optional destination path for the annotated output MP4 file.
-
-        Returns:
-            `ProcessingSummary` containing video metadata, detection and tracking statistics,
-            elapsed duration, average FPS, model name, and inference device.
-
-        Raises:
-            FileNotFoundError: If `input_path` does not exist.
-            VideoProcessingError: If the video cannot be opened, contains zero readable frames,
-                or the output writer cannot be initialized.
+            progress_callback: Optional callback invoked after each processed frame with
+                `(frames_processed, total_frames, current_in_count, current_out_count)`.
         """
         source_path = Path(input_path)
         if not source_path.exists():
@@ -214,6 +234,8 @@ class VideoProcessor:
 
             if self.tracker is not None:
                 self.tracker.reset()
+            if self.counter is not None:
+                self.counter.reset()
 
             frames_processed = 0
             frames_with_detections = 0
@@ -236,6 +258,7 @@ class VideoProcessor:
                         f"(expected {expected_dims}) at frame {frames_processed}."
                     )
 
+                frame_index = frames_processed
                 detections = self.detector.detect(frame)
                 frames_processed += 1
 
@@ -250,16 +273,38 @@ class VideoProcessor:
                     if tracked_count > 0:
                         frames_with_tracked_people += 1
                         total_tracked_observations += tracked_count
-                    annotated_frame = self.annotator.annotate_tracks(
-                        frame,
-                        tracked_people,
-                        copy=False,
-                    )
+
+                    if self.counter is not None:
+                        self.counter.update(
+                            tracked_people,
+                            frame_width=metadata.width,
+                            frame_height=metadata.height,
+                            frame_index=frame_index,
+                        )
+                        annotated_frame = self.annotator.annotate_counting(
+                            frame,
+                            tracked_people,
+                            counting_line=self.counter.config.line,
+                            in_count=self.counter.in_count,
+                            out_count=self.counter.out_count,
+                            copy=False,
+                        )
+                    else:
+                        annotated_frame = self.annotator.annotate_tracks(
+                            frame,
+                            tracked_people,
+                            copy=False,
+                        )
                 else:
                     annotated_frame = self.annotator.annotate(frame, detections, copy=False)
 
                 if writer is not None:
                     writer.write(annotated_frame)
+
+                if progress_callback is not None:
+                    cur_in = self.counter.in_count if self.counter is not None else 0
+                    cur_out = self.counter.out_count if self.counter is not None else 0
+                    progress_callback(frames_processed, metadata.total_frames, cur_in, cur_out)
 
             elapsed_seconds = time.perf_counter() - start_time
 
@@ -281,6 +326,22 @@ class VideoProcessor:
                 tracks_created = 0
                 tracking_enabled = False
 
+            if self.counter is not None:
+                counting_summary = self.counter.summary()
+                counting_enabled = True
+                in_count = counting_summary.in_count
+                out_count = counting_summary.out_count
+                total_crossings = counting_summary.total_crossings
+                crossing_events = counting_summary.events
+                counting_config = counting_summary.config
+            else:
+                counting_enabled = False
+                in_count = 0
+                out_count = 0
+                total_crossings = 0
+                crossing_events = ()
+                counting_config = None
+
             return ProcessingSummary(
                 video_metadata=metadata,
                 output_path=target_path,
@@ -297,6 +358,12 @@ class VideoProcessor:
                 unique_track_ids_observed=unique_ids_count,
                 observed_track_ids=observed_ids,
                 total_tracks_created=tracks_created,
+                counting_enabled=counting_enabled,
+                in_count=in_count,
+                out_count=out_count,
+                total_crossings=total_crossings,
+                crossing_events=crossing_events,
+                counting_config=counting_config,
             )
         finally:
             capture.release()

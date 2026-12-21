@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
+from peopleflow.counting.counter import BidirectionalCounter
 from peopleflow.detection.detector import PersonDetection, PersonDetector
 from peopleflow.tracking.tracker import PersonTracker
 from peopleflow.video.annotator import FrameAnnotator
@@ -324,6 +325,47 @@ class TestVideoProcessorTrackingIntegration:
             patch("peopleflow.video.processor.cv2.VideoCapture", return_value=mock_capture),
             patch("peopleflow.video.processor.cv2.VideoWriter", return_value=mock_writer),
             pytest.raises(RuntimeError, match="tracker crash mid-video"),
+        ):
+            processor.process_video(input_video, output_video)
+
+        mock_capture.release.assert_called_once()
+        mock_writer.release.assert_called_once()
+
+    def test_resource_cleanup_on_counter_error(self, tmp_path: Path) -> None:
+        input_video = tmp_path / "dummy_count.mp4"
+        input_video.write_bytes(b"placeholder")
+        output_video = tmp_path / "out_count.mp4"
+
+        fake_frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        mock_capture = MagicMock()
+        mock_capture.isOpened.return_value = True
+        mock_capture.get.side_effect = lambda prop: {
+            cv2.CAP_PROP_FRAME_WIDTH: 320.0,
+            cv2.CAP_PROP_FRAME_HEIGHT: 240.0,
+            cv2.CAP_PROP_FPS: 25.0,
+            cv2.CAP_PROP_FRAME_COUNT: 2.0,
+        }[prop]
+        mock_capture.read.side_effect = [(True, fake_frame), (False, None)]
+
+        mock_writer = MagicMock()
+        mock_writer.isOpened.return_value = True
+
+        detector = _make_stub_detector(
+            [[PersonDetection(bbox=(20.0, 30.0, 90.0, 180.0), confidence=0.9)]]
+        )
+        failing_counter = MagicMock(spec=BidirectionalCounter)
+        failing_counter.update.side_effect = RuntimeError("counter failure mid-video")
+
+        processor = VideoProcessor(
+            detector=detector,
+            tracker=PersonTracker(),
+            counter=failing_counter,
+        )
+
+        with (
+            patch("peopleflow.video.processor.cv2.VideoCapture", return_value=mock_capture),
+            patch("peopleflow.video.processor.cv2.VideoWriter", return_value=mock_writer),
+            pytest.raises(RuntimeError, match="counter failure mid-video"),
         ):
             processor.process_video(input_video, output_video)
 

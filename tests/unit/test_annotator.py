@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from peopleflow.counting.counter import CountingLine
 from peopleflow.detection.detector import PersonDetection
 from peopleflow.tracking.tracker import TrackedPerson
 from peopleflow.video.annotator import AnnotationStyle, FrameAnnotator
@@ -81,6 +82,45 @@ class TestFrameAnnotator:
         # Empty track list preserves frame pixels identically
         blank_copy = annotator.annotate_tracks(original, [])
         assert np.array_equal(blank_copy, original)
+
+    def test_counting_annotation_renders_line_hud_and_tracks_within_bounds(self) -> None:
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        tracks = [TrackedPerson(track_id=2, bbox=(60.0, 50.0, 130.0, 210.0), confidence=0.93)]
+        line = CountingLine.from_coords(0.0, 0.5, 1.0, 0.5)
+
+        annotator = FrameAnnotator()
+        assert FrameAnnotator.format_counts_label(3, 5) == "IN: 3 | OUT: 5"
+
+        annotated = annotator.annotate_counting(
+            frame,
+            tracks,
+            counting_line=line,
+            in_count=3,
+            out_count=5,
+        )
+        assert annotated.shape == frame.shape
+        assert int(frame.sum()) == 0
+        assert int(annotated.sum()) > 0
+
+        # Tiny frame and corner-to-corner line still clamp cleanly inside bounds
+        tiny = np.zeros((40, 60, 3), dtype=np.uint8)
+        tiny_annotated = annotator.annotate_counting(
+            tiny,
+            [],
+            counting_line=CountingLine.from_coords(0.0, 0.0, 1.0, 1.0),
+            in_count=12,
+            out_count=9,
+        )
+        assert tiny_annotated.shape == (40, 60, 3)
+
+        with pytest.raises(ValueError, match="non-negative"):
+            annotator.annotate_counting(
+                frame,
+                tracks,
+                counting_line=line,
+                in_count=-1,
+                out_count=0,
+            )
 
     def test_invalid_frame_raises_value_error(self) -> None:
         annotator = FrameAnnotator()
