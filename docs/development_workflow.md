@@ -34,8 +34,16 @@ Development proceeds strictly in orchestrator-authorized phases:
    - Isolated Python 3.12 `.venv`, pretrained `yolo11n.pt` person detector, OpenCV frame annotator, sequential MP4 processor, and unit/smoke test suite.
 3. **Phase 2 — Person Tracking with ByteTrack** *(Completed)*
    - Decoupled `PersonTracker` wrapping Ultralytics native `BYTETracker` (`bytetrack.yaml`), persistent `Person ID: <id> | <conf>` annotations, per-job state isolation, and tracking summary metrics.
-4. **Phase 3+ — Bidirectional Counting & Web UI** *(Awaiting Authorization)*
-   - Incremental implementation of bidirectional crossing logic and Streamlit interface as directed by the Product Owner / orchestrator.
+4. **Phase 3 — Bidirectional Counting Engine** *(Completed)*
+   - `BidirectionalCounter`, `CountingLine`, and `CountingConfig` validating completed finite-segment crossings via bottom-centre anchors, deadband hysteresis, track maturity, occlusion quarantine, and per-video reset.
+5. **Phase 4 — Streamlit Web Interface** *(Completed)*
+   - Decoupled UI service (`src/peopleflow/ui/service.py`) and Streamlit app (`src/peopleflow/ui/app.py`, `app.py`) enforcing assessment upload constraints (`<= 15s`, `<= 720p`, `<= 25 MB`), visual counting-line preview, explicit execution, H.264 browser video output, and `AppTest` verification.
+
+### Launching the Application Locally
+```bash
+source ".venv/bin/activate"
+streamlit run app.py
+```
 
 Do not advance across phases or introduce unapproved frameworks without explicit approval.
 

@@ -53,15 +53,22 @@ Uploaded Video File
 
 ### 2.3 Bidirectional Counting (`src/peopleflow/counting`)
 - **Geometric Representation**:
-  - Defines a counting line segment $L = (P_1, P_2)$ in normalized `([0.0, 1.0])` or pixel coordinates across the Region of Interest.
-  - Represents each tracked person by a consistent anchor point $A_t$ (typically bottom-center for ground-plane crossings or bounding-box centroid for overhead/angled cameras).
+  - Defines an oriented finite counting line segment `CountingLine(start=(x1, y1), end=(x2, y2))` in normalized `[0.0, 1.0]` coordinates so line definitions work identically across video resolutions.
+  - Uses each tracked person's bounding-box **bottom-centre** `((bx1 + bx2) / 2.0, by2)` exclusively as the crossing reference point.
 - **Directional Classification**:
-  - Uses the 2D cross product sign of $(P_2 - P_1) \times (A_t - P_1)$ to classify which side of line $L$ a track occupies, paired with true segment intersection checks between consecutive anchor positions $(A_{t-1}, A_t)$ and $(P_1, P_2)$.
-  - Transition from negative side to positive side increments **Direction A (e.g., In / Forward)**; transition from positive side to negative side increments **Direction B (e.g., Out / Reverse)**.
-- **Anti-Jitter & Anti-Double-Counting Safeguards**:
-  - **Hysteresis / Deadband Margin**: Requires a minimum perpendicular displacement or two-line buffer zone so bounding-box jitter right on the boundary line does not trigger rapid alternating counts.
-  - **Minimum Track Maturity**: Requires a track to have been observed prior to crossing (at least 2 valid observations on distinct sides) so newly spawned tracks appearing beyond the line are not miscounted.
-  - **Per-Track Cooldown / State Lock**: Records completed crossing state per `(track_id, direction)` with a configurable frame cooldown before the same `track_id` can register a reversal.
+  - Computes normalized signed perpendicular distance $d(P) = ((x_2 - x_1)(y - y_1) - (y_2 - y_1)(x - x_1)) / L$ from the oriented line `start -> end`.
+  - Points with $d > +\text{deadband}$ lie on `LineSide.POSITIVE`; points with $d < -\text{deadband}$ lie on `LineSide.NEGATIVE`; points with $|d| \le \text{deadband}$ lie in `LineSide.ON_LINE`.
+  - Moving from `POSITIVE` to `NEGATIVE` maps to `CrossingDirection.IN` by default; `NEGATIVE` to `POSITIVE` maps to `CrossingDirection.OUT` by default (configurable via `CountingConfig.positive_to_negative_direction`).
+- **Completed Crossing Validation & Anti-Jitter Safeguards**:
+  - **Deadband & Stable Residency**: Requires `min_stable_frames` (default `2`) consecutive observations outside the deadband (`0.015`) on both the starting side and the opposite side.
+  - **Finite Segment Intersection**: Verifies that the continuous step trajectory actually intersects the finite counting segment `(start, end)`, ignoring movements that pass outside the segment endpoints.
+  - **Track Maturity & Continuity**: Requires at least `min_track_observations` (default `3`) observations before confirming a crossing, bridges brief occlusions up to `max_gap_frames` (`15`), and refuses to invent crossings across longer disappearances or incomplete movements.
+  - **Occlusion & Bounding-Box Integrity Quarantine**: Invalidates `stable_side` across gaps exceeding `max_gap_frames` and quarantines abrupt step-to-step bounding-box height changes (`max_height_change_ratio=0.20`), sustained lower-body bbox truncation (`min_height_ratio=0.72` against a rolling full-body EMA baseline), or unphysical single-step footpoint jumps (`max_foot_displacement=0.45`), requiring `reanchor_stable_frames` (`3`) consistent observations before re-anchoring.
+- **Supported Camera Assumptions & Known Scene Limitations**:
+  - **Fixed Camera & Stable Ground-Plane Projection**: Counting assumes a stationary camera where normalized image coordinates map consistently to a fixed physical ground plane. Forward-walking, panning, or handheld camera ego-motion sweeps fixed image-space lines across stationary or co-moving pedestrians and is not supported without camera motion compensation.
+  - **Visible Lower-Body Reference Point**: Because crossings are anchored to the bounding-box bottom-centre (`y2`), elevated or angled CCTV viewpoints where feet remain visible yield the most reliable counts. In eye-level crowded street views, foreground pedestrians frequently occlude background pedestrians' legs near the horizon, causing `y2` to truncate toward waist height or merge across overlapping people.
+  - **Two-Sided Line Placement**: The counting line must be positioned with sufficient visible floor margin on both sides so tracks accumulate `min_stable_frames` observations before and after crossing.
+  - **No Appearance ReID**: ByteTrack associates detections via Kalman motion and IoU without appearance embeddings; severe multi-person overlaps or YOLO merged detections right on the counting line can cause missed crossings.
 
 ### 2.4 Video Processing (`src/peopleflow/video`)
 - **Frame Ingestion**: Streaming generator over `cv2.VideoCapture` that validates file readability, frame dimensions, FPS, and total frame count without loading the entire video into RAM.
@@ -71,14 +78,17 @@ Uploaded Video File
   - The video writer subsystem must handle codec fallback gracefully (e.g., testing H.264/`avc1` or `vp80`/WebM availability, or streaming live annotated RGB frames directly to a Streamlit image placeholder `st.empty()` during processing while offering downloadable output).
 - **Temporary Storage Lifecycle**: Uploaded bytes are written to isolated temporary files under `data/uploads/` (or Python `tempfile.TemporaryDirectory`) and cleaned up systematically to prevent disk exhaustion.
 
-### 2.5 Web Interface (`src/peopleflow/ui`)
-- **Framework**: **Streamlit**.
+### 2.5 Web Interface (`src/peopleflow/ui` & `app.py`)
+- **Framework**: **Streamlit** (`app.py` delegating to `peopleflow.ui.app.main` and decoupled pure-Python helpers in `peopleflow.ui.service`).
+- **Upload Memory & Disk Lifecycle**:
+  - Streamlit's Tornado server natively buffers an accepted upload into an in-memory `UploadedFile` (`BytesIO`) object (bounded by `max_upload_size=25` MB on `st.file_uploader`).
+  - `stage_and_validate_upload()` copies that stream in `1 MiB` chunks into a per-session `tempfile.TemporaryDirectory` outside Git tracking (stopping immediately if `25 MB` is exceeded so no duplicate full-file buffer or oversized temp file is kept), and `VideoProcessor` subsequently decodes frames sequentially one frame at a time without holding all video frames in RAM.
 - **User Workflow**:
-  1. Upload video file (`.mp4`, `.mov`, `.avi`, `.mkv`) within enforced size limits.
-  2. Preview first frame and configure counting line coordinates/orientation and confidence threshold.
-  3. Trigger processing with real-time progress bar (`st.progress`), live frame preview, and live directional KPI metric cards (`st.metric`).
-  4. Display final bidirectional counts, crossing event summary table, and downloadable processed output.
-- **Rerun Management**: Uses `st.session_state` carefully so widget interactions after processing inspect cached results rather than re-running heavy video inference unnecessarily.
+  1. Upload an `.mp4` video validated strictly against assessment constraints (`<= 15 seconds`, `<= 1280×720 / 720p`, `<= 25 MB`) without starting inference automatically.
+  2. Preview any frame of the uploaded video with presets or normalized endpoint sliders, rendering the counting line, deadband, and labeled perpendicular **IN** / **OUT** direction arrows directly on the frame.
+  3. Click **Start Processing** to instantiate isolated per-job `PersonDetector` (`yolo11n.pt`, serialized internally with a `threading.Lock` and not shared across sessions), `PersonTracker`, and `BidirectionalCounter` instances through `VideoProcessor.process_video(..., progress_callback=...)`.
+  4. Review completed `IN`, `OUT`, and `Total Crossings` metrics, processing duration/FPS, source metadata, confirmed crossing event table, and inline HTML5 H.264 (`avc1`) annotated video playback + MP4 download (or an explicit codec fallback notice + MP4 download if `avc1` encoding is unavailable on the host).
+- **State & Error Isolation**: Uploading a new file clears previous results and cleans up temporary files immediately; model/tracker/video failures surface as structured UI error banners without crashing the application.
 
 ### 2.6 Testing Strategy (`tests/`)
 - **Unit Tests (`tests/unit/`)** — *Fast, deterministic, zero model weights or real video files required*:

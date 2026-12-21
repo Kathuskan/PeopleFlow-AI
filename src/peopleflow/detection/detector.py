@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -147,6 +148,7 @@ class PersonDetector:
         """
         self.config: DetectionConfig = config or DetectionConfig()
         self.device: str = select_inference_device(self.config.device)
+        self._predict_lock: threading.Lock = threading.Lock()
 
         if model is not None:
             self._model = model
@@ -182,14 +184,15 @@ class PersonDetector:
         self._validate_frame(frame)
 
         try:
-            results = self._model.predict(
-                source=frame,
-                conf=self.config.confidence_threshold,
-                imgsz=self.config.image_size,
-                classes=[self.config.person_class_id],
-                device=self.device,
-                verbose=False,
-            )
+            with self._predict_lock:
+                results = self._model.predict(
+                    source=frame,
+                    conf=self.config.confidence_threshold,
+                    imgsz=self.config.image_size,
+                    classes=[self.config.person_class_id],
+                    device=self.device,
+                    verbose=False,
+                )
         except Exception as exc:
             raise InferenceError(f"YOLO inference failed on device '{self.device}': {exc}") from exc
 

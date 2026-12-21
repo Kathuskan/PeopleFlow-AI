@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -186,3 +188,41 @@ class TestPersonDetector:
 
         with pytest.raises(InferenceError, match="YOLO inference failed"):
             detector.detect(_blank_frame())
+
+    def test_concurrent_detect_calls_are_serialized_by_lock(self) -> None:
+        active_calls = 0
+        max_concurrent = 0
+        counter_guard = threading.Lock()
+
+        def slow_predict(**_kwargs: object) -> list[FakeResult]:
+            nonlocal active_calls, max_concurrent
+            with counter_guard:
+                active_calls += 1
+                max_concurrent = max(max_concurrent, active_calls)
+            time.sleep(0.03)
+            with counter_guard:
+                active_calls -= 1
+            return []
+
+        mock_model = MagicMock()
+        mock_model.predict.side_effect = slow_predict
+        detector = PersonDetector(config=DetectionConfig(device="cpu"), model=mock_model)
+
+        errors: list[Exception] = []
+
+        def worker() -> None:
+            try:
+                for _ in range(3):
+                    detector.detect(_blank_frame())
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert errors == []
+        assert mock_model.predict.call_count == 9
+        assert max_concurrent == 1

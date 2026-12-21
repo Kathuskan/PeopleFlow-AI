@@ -1,1 +1,43 @@
-"""Streamlit web interface module placeholder (Phase 0)."""
+"""Streamlit web interface package exports."""
+
+from peopleflow.ui.service import (
+    LINE_PRESETS,
+    MAX_ASSESSMENT_DURATION_SECONDS,
+    MAX_ASSESSMENT_FILE_SIZE_MB,
+    MAX_ASSESSMENT_HEIGHT,
+    MAX_ASSESSMENT_WIDTH,
+    LinePreset,
+    UIJobResult,
+    UploadConstraints,
+    UploadValidationOutcome,
+    ValidatedUpload,
+    describe_crossing_directions,
+    extract_preview_frame,
+    format_metadata_rows,
+    render_counting_line_preview,
+    run_counting_job,
+    select_browser_fourcc,
+    stage_and_validate_upload,
+    validate_staged_mp4,
+)
+
+__all__ = [
+    "LINE_PRESETS",
+    "MAX_ASSESSMENT_DURATION_SECONDS",
+    "MAX_ASSESSMENT_FILE_SIZE_MB",
+    "MAX_ASSESSMENT_HEIGHT",
+    "MAX_ASSESSMENT_WIDTH",
+    "LinePreset",
+    "UIJobResult",
+    "UploadConstraints",
+    "UploadValidationOutcome",
+    "ValidatedUpload",
+    "describe_crossing_directions",
+    "extract_preview_frame",
+    "format_metadata_rows",
+    "render_counting_line_preview",
+    "run_counting_job",
+    "select_browser_fourcc",
+    "stage_and_validate_upload",
+    "validate_staged_mp4",
+]

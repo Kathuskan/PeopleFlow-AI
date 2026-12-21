@@ -22,10 +22,23 @@ PeopleFlow AI is a computer vision application developed for the **Webtezza AI D
   - Stateful per-video ByteTrack wrapper (`src/peopleflow/tracking/tracker.py`) using Ultralytics native `BYTETracker` (`bytetrack.yaml`)
   - Persistent track ID frame overlays (`Person ID: <id> | <conf>`) while preserving detection-only labels
   - Automatic per-video tracker reset preventing ID/Kalman state leakage across jobs, plus extended tracking statistics
-  - Automated unit, Phase 1 regression, and real multi-frame video ByteTrack integration tests (`tests/`)
-- **Upcoming Phases** *(Not yet started — awaiting orchestrator authorization)*:
-  - Phase 3: Bidirectional line-crossing counting state machine
-  - Phase 4: Streamlit web interface integration
+- **Phase 3 — Bidirectional Counting Engine** *(Completed)*
+  - Normalized finite line-segment crossing engine (`src/peopleflow/counting/counter.py`) using bottom-centre footpoint anchors, signed distance hysteresis deadband, track maturity, stable residency checks, and occlusion/bbox-height integrity guards
+  - Counting line and live `IN` / `OUT` HUD frame annotations (`src/peopleflow/video/annotator.py`)
+  - Integrated `VideoProcessor` counting pipeline with per-video state reset and `ProcessingSummary` crossing metrics
+- **Phase 4 — Streamlit Web Interface** *(Completed)*
+  - Upload staging and assessment limit validator (`<= 15s`, `<= 720p`, `<= 25 MB` MP4) (`src/peopleflow/ui/service.py`)
+  - Interactive counting-line presets, normalized coordinate controls, direction inversion, and visual `IN` / `OUT` arrow frame preview (`src/peopleflow/ui/app.py`, `app.py`)
+  - Explicit **Start Processing** workflow with live frame progress, H.264 (`avc1`) browser-playable annotated MP4 output, metrics dashboard, error isolation, and camera limitation guidance
+
+## Running the Web Interface
+
+Activate the Python 3.12 virtual environment and launch Streamlit from the project root:
+
+```bash
+source ".venv/bin/activate"
+streamlit run app.py
+```
 
 ## Approved Technology Stack
 
@@ -74,6 +87,14 @@ PeopleFlow AI/
 - **No Reference Footage in Git**: Raw, reference, or assessment videos (`*.mp4`, `*.mov`, `*.avi`, `*.mkv`, etc.) and contents of `data/` are strictly excluded from version control via `.gitignore`.
 - **No Tracked Model Binaries**: Pretrained model weight files (`*.pt`, `*.onnx`, etc.) are excluded from Git tracking.
 - **No Hardcoded Secrets**: Environment variables and Streamlit secret files (`.env*`, `.streamlit/secrets.toml`) are excluded from version control.
+
+## Supported Camera Assumptions & Limitations
+
+PeopleFlow AI is designed for **stationary elevated or angled surveillance/concourse cameras** rather than universal arbitrary footage:
+- **Fixed Camera**: Moving, panning, or handheld walking cameras introduce ego-motion across fixed image-space lines and multi-scene video compilations break scene continuity across cuts/dissolves.
+- **Stable Ground-Plane & Visible Lower Body**: Crossing detection uses the bounding-box bottom-centre (footpoint). Eye-level horizontal crowd shots compress distant pedestrians near the horizon where foreground walkers frequently occlude lower legs or cause YOLO to merge overlapping people.
+- **Two-Sided Line Observation**: Counting lines must be placed where pedestrians are stably observable on both sides of the boundary.
+- **Motion/IoU Tracking**: Native ByteTrack does not perform appearance-based re-identification; prolonged occlusions or dense overlaps on the counting line can cause ID switches and under-counting.
 
 ## Documentation
 
